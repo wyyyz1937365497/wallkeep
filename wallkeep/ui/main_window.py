@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import shutil
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QEvent,
     QItemSelectionModel,
+    QMimeData,
     QProcess,
     QProcessEnvironment,
     QSettings,
@@ -15,7 +21,16 @@ from PySide6.QtCore import (
     QTimer,
     QUrl,
 )
-from PySide6.QtGui import QAction, QBrush, QDesktopServices, QFontDatabase, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QAction,
+    QBrush,
+    QDesktopServices,
+    QFontDatabase,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -155,7 +170,30 @@ class MainWindow(QMainWindow):
             "Rotate the selected image 90° clockwise in place"
         )
         self.rotate_action.setEnabled(False)
-        self.rotate_action.triggered.connect(self._rotate_current)
+        self.rotate_action.triggered.connect(lambda _checked=False: self._rotate_current(90))
+
+        self.rotate_left_action = QAction(
+            self._icon("object-rotate-left", "rotate-left", "view-refresh"),
+            "Rotate 90° counter-clockwise",
+            self,
+        )
+        self.rotate_left_action.setShortcut(QKeySequence("Ctrl+Shift+L"))
+        self.rotate_left_action.setStatusTip(
+            "Rotate the selected image 90° counter-clockwise in place"
+        )
+        self.rotate_left_action.setEnabled(False)
+        self.rotate_left_action.triggered.connect(
+            lambda _checked=False: self._rotate_current(-90)
+        )
+
+        self.copy_image_action = QAction(
+            self._icon("edit-copy"), "Copy image", self
+        )
+        self.copy_image_action.setStatusTip(
+            "Copy the selected image as binary image data"
+        )
+        self.copy_image_action.setEnabled(False)
+        self.copy_image_action.triggered.connect(self._copy_current_image)
 
         self.settings_action = QAction(self._icon("configure"), "Settings", self)
         self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
@@ -212,7 +250,10 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.quit_action)
 
         edit_menu = menu.addMenu("&Edit")
+        edit_menu.addAction(self.copy_image_action)
+        edit_menu.addSeparator()
         edit_menu.addAction(self.rotate_action)
+        edit_menu.addAction(self.rotate_left_action)
 
         library_menu = menu.addMenu("&Library")
         library_menu.addAction(self.sync_action)
@@ -271,6 +312,8 @@ class MainWindow(QMainWindow):
             Qt.ShortcutContext.WidgetWithChildrenShortcut
         )
         self.delete_shortcut.activated.connect(self._delete_selected)
+        self.list_view.installEventFilter(self)
+        self.list_view.viewport().installEventFilter(self)
 
         self.empty_page = QWidget()
         empty_layout = QVBoxLayout(self.empty_page)
@@ -840,6 +883,7 @@ class MainWindow(QMainWindow):
             self.duplicates_action,
             self.wallpaper_action,
             self.rotate_action,
+            self.rotate_left_action,
             self.settings_action,
         ):
             action.setEnabled(not busy)
@@ -929,6 +973,8 @@ class MainWindow(QMainWindow):
             or Path(asset.get("path", "")).suffix.lower() in library.IMAGE_EXTS
         )
         self.rotate_action.setEnabled(rotatable and not self._busy)
+        self.rotate_left_action.setEnabled(rotatable and not self._busy)
+        self.copy_image_action.setEnabled(rotatable and not self._busy)
 
     def _asset_index(self, asset_id: int) -> int | None:
         for row_index in range(self.model.rowCount()):
@@ -979,7 +1025,7 @@ class MainWindow(QMainWindow):
             i18n.trf("Selected current wallpaper: {name}", name=Path(asset["path"]).name)
         )
 
-    def _rotate_current(self) -> None:
+    def _rotate_current(self, degrees: int = 90) -> None:
         asset = self._current_asset()
         if asset is None:
             return
@@ -988,7 +1034,7 @@ class MainWindow(QMainWindow):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            result = library.rotate_asset(paths.DB_PATH, int(asset["id"]))
+            result = library.rotate_asset(paths.DB_PATH, int(asset["id"]), degrees)
         except Exception as error:  # noqa: BLE001 - shown to the user
             QMessageBox.critical(self, i18n.tr("Could not rotate image"), str(error))
             return
@@ -1008,10 +1054,68 @@ class MainWindow(QMainWindow):
                 self._append_log(
                     f"Wallpaper re-applied after rotation: {result['path']} ({method})"
                 )
-        self.status_label.setText(
-            i18n.trf("Rotated {name}", name=Path(result["path"]).name)
+        direction = (
+            i18n.tr("counter-clockwise")
+            if degrees % 360 == 270
+            else i18n.tr("clockwise")
         )
-        self._append_log(f"Rotated 90° clockwise: {result['path']}")
+        self.status_label.setText(
+            i18n.trf(
+                "Rotated {name} {direction}",
+                name=Path(result["path"]).name,
+                direction=direction,
+            )
+        )
+        self._append_log(
+            f"Rotated {direction} ({degrees % 360}°): {result['path']}"
+        )
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if (
+            obj in (self.list_view, self.list_view.viewport())
+            and event.type() == QEvent.Type.KeyPress
+            and event.matches(QKeySequence.StandardKey.Copy)
+        ):
+            self._copy_current_image()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _copy_current_image(self) -> None:
+        self._copy_asset(self._current_asset())
+
+    def _copy_asset(self, asset: dict | None) -> None:
+        if asset is None:
+            return
+        path = Path(asset["path"])
+        if str(asset.get("mime") or "").startswith("video/"):
+            self.status_label.setText(i18n.tr("Only images can be copied."))
+            return
+        try:
+            raw = path.read_bytes()
+        except OSError as error:
+            QMessageBox.critical(self, i18n.tr("Could not copy image"), str(error))
+            return
+        mime_type = str(asset.get("mime") or "")
+        if not mime_type:
+            mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        mime = QMimeData()
+        mime.setData(mime_type, QByteArray(raw))
+        image = QImage(str(path))
+        if not image.isNull():
+            mime.setImageData(image)
+            if mime_type != "image/png":
+                buffer = QBuffer()
+                buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+                if image.save(buffer, "PNG"):
+                    mime.setData("image/png", buffer.data())
+        if not mime.formats():
+            self.status_label.setText(i18n.tr("Only images can be copied."))
+            return
+        QApplication.clipboard().setMimeData(mime)
+        self.status_label.setText(
+            i18n.trf("Copied {name} to clipboard", name=path.name)
+        )
+        self._append_log(f"Copied image data: {path}")
 
     def _context_menu(self, position) -> None:
         index = self.list_view.indexAt(position)
@@ -1038,6 +1142,9 @@ class MainWindow(QMainWindow):
             self._icon("emblem-favorite", "starred"),
             i18n.tr("Remove from favorites") if favorite else i18n.tr("Add to favorites"),
         )
+        copy_image_action = menu.addAction(
+            self._icon("edit-copy"), i18n.tr("Copy image")
+        )
         menu.addSeparator()
         copy_action = menu.addAction(self._icon("edit-copy"), i18n.tr("Copy path"))
         menu.addSeparator()
@@ -1051,6 +1158,8 @@ class MainWindow(QMainWindow):
             for selected in assets:
                 db.set_favorite(int(selected["id"]), not favorite)
             self.refresh()
+        elif chosen == copy_image_action:
+            self._copy_asset(asset)
         elif chosen == open_action:
             self._open_path(asset["path"])
         elif chosen == folder_action:
