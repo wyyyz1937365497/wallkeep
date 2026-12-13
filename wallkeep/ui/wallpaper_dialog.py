@@ -29,6 +29,7 @@ class WallpaperDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Wallpaper rotation and shell")
         self.setMinimumWidth(540)
+        self._noctalia = shell.is_noctalia()
         self._current_id = int(db.get_setting("wallpaper_current_id", "0") or 0)
 
         layout = QVBoxLayout(self)
@@ -81,14 +82,15 @@ class WallpaperDialog(QDialog):
         scope_index = self.scope.findData(db.get_setting("rotation_scope", "all"))
         self.scope.setCurrentIndex(scope_index if scope_index >= 0 else 0)
         rotation_form.addRow("Pool", self.scope)
-        self.include_videos = QCheckBox("Include videos")
-        self.include_videos.setChecked(
-            db.get_setting("rotation_include_videos", "1") == "1"
-        )
-        self.include_videos.setToolTip(
-            "Videos need mpvpaper and the end-4 quickshell wallpaper service."
-        )
-        rotation_form.addRow(self.include_videos)
+        if not self._noctalia:
+            self.include_videos = QCheckBox("Include videos")
+            self.include_videos.setChecked(
+                db.get_setting("rotation_include_videos", "1") == "1"
+            )
+            self.include_videos.setToolTip(
+                "Videos need mpvpaper and the end-4 quickshell wallpaper service."
+            )
+            rotation_form.addRow(self.include_videos)
         self.fill_mode = QComboBox()
         self.fill_mode.addItem("Fit, blurred fill (no crop)", "auto")
         fill_index = self.fill_mode.findData(db.get_setting("wallpaper_fill_mode", "cover"))
@@ -102,30 +104,42 @@ class WallpaperDialog(QDialog):
         rotation_form.addRow("Image fit", self.fill_mode)
         layout.addWidget(rotation_box)
 
-        effects = shell.current()
-        effects_box = QGroupBox("Shell effects")
-        effects_form = QFormLayout(effects_box)
-        effects_form.setHorizontalSpacing(14)
-        effects_form.setVerticalSpacing(8)
-        self.monochrome = QCheckBox("Monochrome theme")
-        self.monochrome.setChecked(effects["palette_type"] == "scheme-monochrome")
-        effects_form.addRow(self.monochrome)
-        self.parallax = QCheckBox("Workspace parallax")
-        self.parallax.setChecked(effects["workspace"])
-        effects_form.addRow(self.parallax)
-        self.zoom = QDoubleSpinBox()
-        self.zoom.setRange(1.0, 2.0)
-        self.zoom.setSingleStep(0.01)
-        self.zoom.setDecimals(2)
-        self.zoom.setValue(effects["zoom"])
-        effects_form.addRow("Parallax zoom", self.zoom)
-        self.vertical = QCheckBox("Vertical parallax")
-        self.vertical.setChecked(effects["vertical"])
-        effects_form.addRow(self.vertical)
-        self.sidebar = QCheckBox("Sidebar parallax")
-        self.sidebar.setChecked(effects["sidebar"])
-        effects_form.addRow(self.sidebar)
-        layout.addWidget(effects_box)
+        if self._noctalia:
+            shell_box = QGroupBox("Shell integration")
+            shell_layout = QVBoxLayout(shell_box)
+            shell_hint = QLabel(
+                "Noctalia shows the wallpaper Wallkeep applies and derives its "
+                "colors from it. Wallkeep takes over automatic rotation, so leave "
+                "Noctalia's own wallpaper rotation off."
+            )
+            shell_hint.setWordWrap(True)
+            shell_layout.addWidget(shell_hint)
+            layout.addWidget(shell_box)
+        else:
+            effects = shell.current()
+            effects_box = QGroupBox("Shell effects")
+            effects_form = QFormLayout(effects_box)
+            effects_form.setHorizontalSpacing(14)
+            effects_form.setVerticalSpacing(8)
+            self.monochrome = QCheckBox("Monochrome theme")
+            self.monochrome.setChecked(effects["palette_type"] == "scheme-monochrome")
+            effects_form.addRow(self.monochrome)
+            self.parallax = QCheckBox("Workspace parallax")
+            self.parallax.setChecked(effects["workspace"])
+            effects_form.addRow(self.parallax)
+            self.zoom = QDoubleSpinBox()
+            self.zoom.setRange(1.0, 2.0)
+            self.zoom.setSingleStep(0.01)
+            self.zoom.setDecimals(2)
+            self.zoom.setValue(effects["zoom"])
+            effects_form.addRow("Parallax zoom", self.zoom)
+            self.vertical = QCheckBox("Vertical parallax")
+            self.vertical.setChecked(effects["vertical"])
+            effects_form.addRow(self.vertical)
+            self.sidebar = QCheckBox("Sidebar parallax")
+            self.sidebar.setChecked(effects["sidebar"])
+            effects_form.addRow(self.sidebar)
+            layout.addWidget(effects_box)
 
         buttons_row = QHBoxLayout()
         self.next_button = QPushButton("Next wallpaper now")
@@ -173,40 +187,49 @@ class WallpaperDialog(QDialog):
 
     def _write_settings(self) -> bool:
         previous_fill = db.get_setting("wallpaper_fill_mode", "cover")
-        previous_zoom = db.get_setting("shell_parallax_zoom", "1.07")
         db.set_setting("rotation_enabled", "1" if self.rotation_enabled.isChecked() else "0")
         db.set_setting("rotation_interval_minutes", str(self.interval.value()))
         db.set_setting("rotation_mode", str(self.mode.currentData()))
         db.set_setting("rotation_scope", str(self.scope.currentData()))
-        db.set_setting(
-            "rotation_include_videos", "1" if self.include_videos.isChecked() else "0"
-        )
-        db.set_setting("wallpaper_fill_mode", str(self.fill_mode.currentData()))
-        db.set_setting(
-            "shell_theme_monochrome", "1" if self.monochrome.isChecked() else "0"
-        )
-        db.set_setting(
-            "shell_parallax_workspace", "1" if self.parallax.isChecked() else "0"
-        )
-        db.set_setting("shell_parallax_zoom", f"{self.zoom.value():.2f}")
-        db.set_setting("shell_parallax_vertical", "1" if self.vertical.isChecked() else "0")
-        db.set_setting("shell_parallax_sidebar", "1" if self.sidebar.isChecked() else "0")
-        try:
-            palette_changed = shell.apply_effects(
-                monochrome=self.monochrome.isChecked(),
-                parallax=self.parallax.isChecked(),
-                zoom=self.zoom.value(),
-                vertical=self.vertical.isChecked(),
-                sidebar=self.sidebar.isChecked(),
+        if not self._noctalia:
+            db.set_setting(
+                "rotation_include_videos", "1" if self.include_videos.isChecked() else "0"
             )
-        except OSError as error:
-            QMessageBox.warning(self, i18n.tr("Could not update shell"), str(error))
-            return False
-        if (
-            palette_changed
-            or previous_fill != str(self.fill_mode.currentData())
-            or previous_zoom != f"{self.zoom.value():.2f}"
-        ):
+        db.set_setting("wallpaper_fill_mode", str(self.fill_mode.currentData()))
+        if self._noctalia:
+            reapply = previous_fill != str(self.fill_mode.currentData())
+        else:
+            previous_zoom = db.get_setting("shell_parallax_zoom", "1.07")
+            db.set_setting(
+                "shell_theme_monochrome", "1" if self.monochrome.isChecked() else "0"
+            )
+            db.set_setting(
+                "shell_parallax_workspace", "1" if self.parallax.isChecked() else "0"
+            )
+            db.set_setting("shell_parallax_zoom", f"{self.zoom.value():.2f}")
+            db.set_setting(
+                "shell_parallax_vertical", "1" if self.vertical.isChecked() else "0"
+            )
+            db.set_setting(
+                "shell_parallax_sidebar", "1" if self.sidebar.isChecked() else "0"
+            )
+            try:
+                palette_changed = shell.apply_effects(
+                    monochrome=self.monochrome.isChecked(),
+                    parallax=self.parallax.isChecked(),
+                    zoom=self.zoom.value(),
+                    vertical=self.vertical.isChecked(),
+                    sidebar=self.sidebar.isChecked(),
+                )
+            except OSError as error:
+                QMessageBox.warning(self, i18n.tr("Could not update shell"), str(error))
+                return False
+            reapply = (
+                palette_changed
+                or previous_fill != str(self.fill_mode.currentData())
+                or previous_zoom != f"{self.zoom.value():.2f}"
+            )
+        if reapply:
             self._reapply_current()
         return True
 

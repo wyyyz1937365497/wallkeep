@@ -2,7 +2,7 @@
 # Local-only PKGBUILD: source tarball is placed next to this file.
 pkgname=wallkeep
 pkgver=0.2.0
-pkgrel=3
+pkgrel=4
 pkgdesc="Local-first wallpaper library; optional X sync is downloaded by gallery-dl"
 arch=('any')
 url="https://github.com/wyyyz1937365497/wallkeep"
@@ -20,6 +20,7 @@ depends=(
     'qt6-svg'
 )
 optdepends=(
+    'noctalia: shared wallpaper and wallpaper-based colors on Umbriel'
     'mpvpaper: dynamic video wallpapers'
     'yt-dlp: download videos from X'
     'quickshell: end-4 shell wallpaper switching'

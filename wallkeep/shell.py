@@ -8,6 +8,22 @@ from typing import Any
 from . import db
 
 
+def runtime_dir() -> Path:
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+
+def wayland_display() -> str:
+    # A user service can start before the compositor exports its environment.
+    if display := os.environ.get("WAYLAND_DISPLAY"):
+        return display
+    return next((p.name for p in sorted(runtime_dir().glob("wayland-*")) if p.is_socket()), "")
+
+
+def is_noctalia() -> bool:
+    display = wayland_display()
+    return bool(display) and (runtime_dir() / f"noctalia-{display}.sock").is_socket()
+
+
 def config_path() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     return base / "illogical-impulse" / "config.json"

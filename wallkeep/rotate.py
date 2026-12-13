@@ -7,7 +7,7 @@ import signal
 import time
 from pathlib import Path
 
-from . import db, paths, wallpaper
+from . import db, paths, shell, wallpaper
 
 
 def select_asset(
@@ -36,7 +36,7 @@ def apply_asset(asset: dict) -> str:
 
 def next_wallpaper() -> dict:
     scope = db.get_setting("rotation_scope", "all")
-    include_videos = db.get_setting("rotation_include_videos", "1") == "1"
+    include_videos = not shell.is_noctalia() and db.get_setting("rotation_include_videos", "1") == "1"
     mode = db.get_setting("rotation_mode", "shuffle")
     asset = select_asset(scope, include_videos, mode)
     if asset is None:

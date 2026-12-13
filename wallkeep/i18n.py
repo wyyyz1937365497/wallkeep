@@ -185,6 +185,10 @@ ZH = {
     "Cover (crop)": "裁剪填充",
     "Fit with blurred background": "完整显示，模糊背景填充",
     "Shell effects": "Shell 效果",
+    "Shell integration": "Shell 集成",
+    "Noctalia shows the wallpaper Wallkeep applies and derives its colors from it. "
+    "Wallkeep takes over automatic rotation, so leave Noctalia's own wallpaper rotation off.": "Noctalia 会显示 Wallkeep 应用的壁纸，"
+    "并据此生成配色。自动轮换已由 Wallkeep 接管，请关闭 Noctalia 自带的壁纸轮换。",
     "Monochrome theme": "单色主题",
     "Workspace parallax": "工作区视差",
     "Parallax zoom": "视差缩放",

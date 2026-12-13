@@ -5,11 +5,12 @@ import os
 import shutil
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 
 from PIL import Image, ImageFilter, ImageOps
 
-from . import paths, shell
+from . import db, paths, shell
 
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".avi", ".mov"}
 ANIMATED_EXTS = {".gif"}
@@ -17,12 +18,12 @@ ANIMATED_EXTS = {".gif"}
 
 def _desktop_env() -> dict[str, str]:
     env = os.environ.copy()
-    runtime = Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
-    if not env.get("WAYLAND_DISPLAY") and runtime.is_dir():
-        for socket in sorted(runtime.glob("wayland-*")):
-            if socket.is_socket():
-                env["WAYLAND_DISPLAY"] = socket.name
-                break
+    runtime = shell.runtime_dir()
+    if display := shell.wayland_display():
+        env["WAYLAND_DISPLAY"] = display
+        umbriel = runtime / f"umbriel-{display}.sock"
+        if umbriel.is_socket():
+            env.setdefault("UMBRIEL_SOCKET", str(umbriel))
     if not env.get("HYPRLAND_INSTANCE_SIGNATURE") and (runtime / "hypr").is_dir():
         for directory in sorted((runtime / "hypr").iterdir()):
             if directory.is_dir() and (directory / ".socket.sock").exists():
@@ -43,22 +44,56 @@ def _run(command: list[str]) -> tuple[bool, str]:
 
 
 def monitor_size() -> tuple[int, int]:
-    try:
-        result = subprocess.run(
-            ["hyprctl", "monitors", "-j"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-            env=_desktop_env(),
-        )
-        monitors = json.loads(result.stdout)
-        sizes = [(int(m["width"]), int(m["height"])) for m in monitors if m.get("width")]
+    # Render a single canvas at the largest active output's physical resolution.
+    for command in (["umbriel", "outputs", "--json"], ["hyprctl", "monitors", "-j"]):
+        if not shutil.which(command[0]):
+            continue
+        ok, output = _run(command)
+        if not ok:
+            continue
+        try:
+            monitors = json.loads(output)
+        except json.JSONDecodeError:
+            continue
+        sizes = []
+        for monitor in monitors:
+            if not monitor.get("enabled", True):
+                continue
+            if command[0] == "umbriel":
+                logical = monitor["logical_size"]
+                scale = monitor["scale"]
+                size = (round(logical["width"] * scale), round(logical["height"] * scale))
+            else:
+                size = (monitor["width"], monitor["height"])
+            if min(size) > 0:
+                sizes.append(size)
         if sizes:
             return max(sizes, key=lambda size: size[0] * size[1])
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
     return 1920, 1080
+
+
+def _noctalia(*args: str) -> str:
+    ok, output = _run(["noctalia", "msg", *args])
+    if not ok or output.startswith("error:"):
+        raise RuntimeError(f"noctalia {args[0]}: {output or 'failed'}")
+    return output
+
+
+def _apply_noctalia(path: Path) -> None:
+    settings = tomllib.loads(_noctalia("config-get", "wallpaper"))
+    if not settings["enabled"]:
+        _noctalia("config-set", "wallpaper.enabled", "true")
+    if settings["fill_mode"] != "fit":
+        _noctalia("config-set", "wallpaper.fill_mode", "'fit'")
+    if settings["per_monitor_directories"]:
+        _noctalia("config-set", "wallpaper.per_monitor_directories", "false")
+    if settings["automation"]["enabled"] and db.get_setting("rotation_enabled", "0") == "1":
+        _noctalia("config-set", "wallpaper.automation.enabled", "false")
+    # Switch only the source, retaining the user's generator and light/dark mode.
+    if not _noctalia("color-scheme-get").startswith("wallpaper "):
+        _noctalia("config-set", "theme.source", "'wallpaper'")
+    # Omitting the connector updates the default and every connected output.
+    _noctalia("wallpaper-set", str(path))
 
 
 def _fit_blur_size(screen: tuple[int, int] | None = None) -> tuple[int, int]:
@@ -71,6 +106,7 @@ def _fit_blur_size(screen: tuple[int, int] | None = None) -> tuple[int, int]:
     # zoom. Matching that size avoids a second, possibly unsmoothed, QML scale.
     factor = max(1.0, zoom)
     return max(1, round(width * factor)), max(1, round(height * factor))
+
 
 def render_fit_blur(
     source: Path, size: tuple[int, int], foreground_size: tuple[int, int] | None = None
@@ -128,9 +164,23 @@ def set_wallpaper(path: Path, fill_mode: str = "cover") -> str:
     if not path.is_file():
         raise FileNotFoundError(path)
 
+    suffix = path.suffix.lower()
+    if shell.is_noctalia():
+        if suffix in VIDEO_EXTS:
+            raise RuntimeError("Noctalia does not support video wallpapers.")
+        # Noctalia fits one image independently on each screen, without end-4 zoom.
+        generated = None if suffix in ANIMATED_EXTS else render_fit_blur(path, monitor_size())
+        try:
+            _apply_noctalia(generated or path)
+        except (RuntimeError, ValueError, KeyError):
+            if generated is not None:
+                generated.unlink(missing_ok=True)
+            raise
+        _cleanup_composites(generated)
+        return "noctalia"
+
     apply_path = path
     generated: Path | None = None
-    suffix = path.suffix.lower()
     if fill_mode in {"auto", "cover"} and suffix not in VIDEO_EXTS and suffix not in ANIMATED_EXTS:
         # Fit every image, regardless of orientation. The foreground keeps its
         # aspect ratio; only the blurred background is cropped to fill.
@@ -169,4 +219,4 @@ def set_wallpaper(path: Path, fill_mode: str = "cover") -> str:
         generated.unlink(missing_ok=True)
     if errors:
         raise RuntimeError("; ".join(errors))
-    raise RuntimeError("no supported wallpaper backend found (quickshell, swww, hyprpaper)")
+    raise RuntimeError("no supported wallpaper backend found (noctalia, quickshell, swww, hyprpaper)")
